@@ -1,0 +1,9 @@
+__pycache__/
+*.py[cod]
+*$py.class
+dist/
+build/
+*.deb
+*.sha256
+.DS_Store
+.pytest_cache/

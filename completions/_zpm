@@ -1,0 +1,92 @@
+#compdef zpm
+
+_zpm_cached_targets() {
+  local cache_dir="${XDG_CACHE_HOME:-$HOME/.cache}/zpm"
+  local -a items
+  if [[ -d "$cache_dir" ]]; then
+    local reg_file
+    reg_file=("$cache_dir"/registry-*.json(N[1]))
+    if [[ -n "$reg_file" && -f "$reg_file" ]]; then
+      items=(${(f)"$(python3 - "$reg_file" 2>/dev/null <<'PY'
+import json, sys
+try:
+    data = json.load(open(sys.argv[1], encoding="utf-8"))
+    for app in data.get("apps", []):
+        code = app.get("share_code", "")
+        title = str(app.get("title", "")).replace(":", " ")
+        pkg = (app.get("download") or {}).get("package", "")
+        if code:
+            print(f"{code}:{title}")
+        if pkg:
+            print(f"{pkg}:{title}")
+except Exception:
+    pass
+PY
+)"})
+      _describe 'store app' items
+    fi
+  fi
+}
+
+_zpm() {
+  local -a commands
+  commands=(
+    'source:Show or switch registry source (github/oss)'
+    'src:Alias for source'
+    'update:Force refresh local registry index'
+    'up:Alias for update'
+    'search:Search store apps'
+    's:Alias for search'
+    'info:Show app details'
+    'show:Alias for info'
+    'install:Install store apps'
+    'i:Alias for install'
+    'remove:Remove installed apps'
+    'rm:Alias for remove'
+    'list:List installed or available apps'
+    'ls:Alias for list'
+    'upgrade:Upgrade installed store apps'
+    'ug:Alias for upgrade'
+    'clean:Clean downloaded .deb cache'
+  )
+
+  _arguments -C \
+    '--source[Override registry source]:source:(github oss)' \
+    '--lang[Summary language]:lang:(zh en ja)' \
+    '--json[Output JSON]' \
+    '--no-color[Disable color]' \
+    '--no-update[Use cached index only]' \
+    '(-y --yes)'{-y,--yes}'[Auto confirm apt-get]' \
+    '1: :->cmd' \
+    '*::arg:->args'
+
+  case "$state" in
+    cmd)
+      _describe 'command' commands
+      ;;
+    args)
+      case "${words[1]}" in
+        source|src)
+          _arguments \
+            '(-u --update)'{-u,--update}'[Refresh index after switching]' \
+            '1:source:(github oss gh cn aliyun global)'
+          ;;
+        info|show|install|i|remove|rm|upgrade|ug)
+          _zpm_cached_targets
+          ;;
+        list|ls)
+          _arguments \
+            '(-i --installed)'{-i,--installed}'[List installed apps]' \
+            '(-u --upgradable)'{-u,--upgradable}'[List upgradable apps]' \
+            '(-a --all)'{-a,--all}'[List all apps]' \
+            '(-c --category)'{-c,--category}'[Filter by category]:category:'
+          ;;
+        clean)
+          _arguments '--all[Also clear registry index cache]'
+          ;;
+      esac
+      ;;
+  esac
+}
+
+_zpm "$@"

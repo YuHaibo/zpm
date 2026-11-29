@@ -1,0 +1,18 @@
+#!/usr/bin/env python3
+"""Executable entrypoint for zpm."""
+
+import sys
+from pathlib import Path
+
+# Support running directly from repo checkout, /usr/local, or Debian package (/usr/lib/zpm)
+_HERE = Path(__file__).resolve()
+for _candidate in (_HERE.parent.parent, Path("/usr/local/lib/zpm"), Path("/usr/lib/zpm")):
+    if (_candidate / "zpm" / "__init__.py").is_file():
+        if str(_candidate) not in sys.path:
+            sys.path.insert(0, str(_candidate))
+        break
+
+from zpm.cli import main
+
+if __name__ == "__main__":
+    sys.exit(main())
