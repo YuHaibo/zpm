@@ -20,7 +20,7 @@ from .config import (
     set_active_source,
 )
 from .downloader import ChecksumError, DownloadError, download_file
-from .dpkg import DpkgError, apt_install, apt_remove, get_installed_packages
+from .dpkg import DpkgError, apt_install, apt_remove, ensure_privileges, get_installed_packages
 from .registry import (
     RegistryError,
     fetch_registry,
@@ -191,6 +191,8 @@ def _download_and_install(
         risks = app.get("risk_flags") or []
         if risks:
             print(color.yellow(f"    ! risk_flags: {', '.join(str(r) for r in risks)}"))
+
+    ensure_privileges()
 
     dl_dir = downloads_dir()
     deb_paths: list[Path] = []
@@ -421,6 +423,7 @@ def _cmd_remove(args: argparse.Namespace, color: Color) -> int:
         if pkg not in packages:
             packages.append(pkg)
 
+    ensure_privileges()
     return apt_remove(packages, purge=args.purge, yes=args.yes)
 
 

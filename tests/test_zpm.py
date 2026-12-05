@@ -220,6 +220,7 @@ class ZpmTestCase(unittest.TestCase):
         out = io.StringIO()
         with (
             mock.patch("zpm.cli.get_installed_packages", return_value=installed_map),
+            mock.patch("zpm.cli.ensure_privileges"),
             mock.patch("urllib.request.urlopen", return_value=_FakeHTTPResponse(fake_deb)),
             mock.patch("zpm.cli.apt_install", return_value=0) as mock_apt,
             redirect_stdout(out),
@@ -230,6 +231,82 @@ class ZpmTestCase(unittest.TestCase):
         deb_arg = mock_apt.call_args[0][0][0]
         # Cleaned up after successful install
         self.assertFalse(deb_arg.exists())
+
+    def test_cli_install_checks_privileges_before_download(self) -> None:
+        config.set_active_source(config.resolve_source("github"))
+        self._seed_cache("github")
+
+        out = io.StringIO()
+        err = io.StringIO()
+        with (
+            mock.patch("zpm.cli.get_installed_packages", return_value={}),
+            mock.patch("zpm.cli.ensure_privileges", side_effect=dpkg.DpkgError("sudo required")),
+            mock.patch("urllib.request.urlopen") as mock_urlopen,
+            redirect_stdout(out),
+            redirect_stderr(err),
+        ):
+            rc = cli.main(["i", "zrad", "-y", "--no-update"])
+        self.assertEqual(rc, 1)
+        self.assertIn("sudo required", err.getvalue())
+        mock_urlopen.assert_not_called()
+
+    def test_apt_install_stages_world_readable_deb(self) -> None:
+        src_dir = self.tmp_path / "private_cache"
+        src_dir.mkdir(mode=0o700)
+        src_deb = src_dir / "sample_1.0_arm64.deb"
+        src_deb.write_bytes(b"deb-content")
+        os.chmod(src_deb, 0o600)
+
+        captured_paths: list[Path] = []
+        captured_modes: list[tuple[int, int]] = []
+
+        def fake_run(cmd: list[str], check: bool = False) -> mock.Mock:
+            staged = Path(cmd[-1])
+            captured_paths.append(staged)
+            captured_modes.append(
+                (staged.parent.stat().st_mode & 0o777, staged.stat().st_mode & 0o777)
+            )
+            return mock.Mock(returncode=0)
+
+        with (
+            mock.patch("zpm.dpkg._is_root", return_value=True),
+            mock.patch("subprocess.run", side_effect=fake_run),
+        ):
+            rc = dpkg.apt_install([src_deb], yes=True)
+
+        self.assertEqual(rc, 0)
+        self.assertEqual(len(captured_paths), 1)
+        self.assertNotEqual(captured_paths[0].parent, src_dir)
+        self.assertEqual(captured_modes[0], (0o755, 0o644))
+        # Staging directory cleaned up after apt_install returns
+        self.assertFalse(captured_paths[0].exists())
+
+    def test_ensure_privileges_paths(self) -> None:
+        with mock.patch("zpm.dpkg._is_root", return_value=True):
+            dpkg.ensure_privileges()
+
+        with (
+            mock.patch("zpm.dpkg._is_root", return_value=False),
+            mock.patch("shutil.which", return_value=None),
+        ):
+            with self.assertRaises(dpkg.DpkgError):
+                dpkg.ensure_privileges()
+
+        with (
+            mock.patch("zpm.dpkg._is_root", return_value=False),
+            mock.patch("shutil.which", return_value="/usr/bin/sudo"),
+            mock.patch("subprocess.run", return_value=mock.Mock(returncode=0)),
+        ):
+            dpkg.ensure_privileges()
+
+        with (
+            mock.patch("zpm.dpkg._is_root", return_value=False),
+            mock.patch("shutil.which", return_value="/usr/bin/sudo"),
+            mock.patch("subprocess.run", return_value=mock.Mock(returncode=1)),
+            mock.patch("sys.stdin.isatty", return_value=False),
+        ):
+            with self.assertRaises(dpkg.DpkgError):
+                dpkg.ensure_privileges()
 
     def test_ui_narrow_and_wide_rendering(self) -> None:
         apps = SAMPLE_REGISTRY["apps"]

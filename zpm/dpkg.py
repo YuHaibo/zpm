@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
 import subprocess
+import sys
+import tempfile
 from pathlib import Path
 
 
@@ -75,25 +78,79 @@ def compare_versions(ver_a: str, op: str, ver_b: str) -> bool:
         raise DpkgError(f"Unsupported version comparison operator: {op}")
 
 
+def _is_root() -> bool:
+    return hasattr(os, "geteuid") and os.geteuid() == 0
+
+
 def _sudo_prefix() -> list[str]:
-    if hasattr(os, "geteuid") and os.geteuid() == 0:
+    if _is_root():
         return []
     return ["sudo"]
+
+
+def ensure_privileges() -> None:
+    """Verify root or sudo access upfront before downloading/installing packages."""
+    if _is_root():
+        return
+
+    if shutil.which("sudo") is None:
+        raise DpkgError(
+            "Root privileges are required (and 'sudo' was not found). "
+            "Please run as root."
+        )
+
+    probe = subprocess.run(
+        ["sudo", "-n", "true"],
+        capture_output=True,
+        check=False,
+    )
+    if probe.returncode == 0:
+        return
+
+    if not sys.stdin.isatty():
+        raise DpkgError(
+            "Root privileges are required (sudo needs a password in a non-interactive shell). "
+            "Please re-run with 'sudo zpm ...'."
+        )
+
+    print("Root privileges are required to modify packages. Authenticating with sudo...", file=sys.stderr)
+    auth = subprocess.run(["sudo", "-v"], check=False)
+    if auth.returncode != 0:
+        raise DpkgError(
+            "Failed to obtain sudo privileges. Please re-run with 'sudo zpm ...'."
+        )
+
+
+def _stage_debs_for_apt(deb_paths: list[Path], stage_dir: Path) -> list[Path]:
+    """Stage .deb files into a world-readable /tmp directory so '_apt' can read them."""
+    os.chmod(stage_dir, 0o755)
+    staged: list[Path] = []
+    for idx, src in enumerate(deb_paths):
+        resolved = src.resolve()
+        dest = stage_dir / resolved.name
+        if dest.exists():
+            dest = stage_dir / f"{idx}_{resolved.name}"
+        shutil.copy2(resolved, dest)
+        os.chmod(dest, 0o644)
+        staged.append(dest)
+    return staged
 
 
 def apt_install(deb_paths: list[Path], yes: bool = False) -> int:
     """Install one or more local .deb files via apt-get."""
     if not deb_paths:
         return 0
-    cmd = _sudo_prefix() + ["apt-get", "install"]
-    if yes:
-        cmd.append("-y")
-    cmd.extend(str(p.resolve()) for p in deb_paths)
-    try:
-        proc = subprocess.run(cmd, check=False)
-        return proc.returncode
-    except FileNotFoundError as exc:
-        raise DpkgError(f"Command not found: {cmd[0]}") from exc
+    with tempfile.TemporaryDirectory(prefix="zpm-apt-") as tmp_dir:
+        staged_paths = _stage_debs_for_apt(deb_paths, Path(tmp_dir))
+        cmd = _sudo_prefix() + ["apt-get", "install"]
+        if yes:
+            cmd.append("-y")
+        cmd.extend(str(p) for p in staged_paths)
+        try:
+            proc = subprocess.run(cmd, check=False)
+            return proc.returncode
+        except FileNotFoundError as exc:
+            raise DpkgError(f"Command not found: {cmd[0]}") from exc
 
 
 def apt_remove(packages: list[str], purge: bool = False, yes: bool = False) -> int:
